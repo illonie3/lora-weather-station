@@ -191,6 +191,7 @@ void loop() {
     float press_pa = bme.readPressure();
 
     if (isnan(temp_c) || isnan(press_pa) || press_pa <= 0.0f) {
+      bme_ready = false;
       frame.flags |= FLAG_SENSOR_ERROR;
       frame.humidity_x100 = HUMIDITY_MISSING_RAW;
       frame.flags |= FLAG_HUMIDITY_MISSING;

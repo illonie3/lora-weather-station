@@ -166,7 +166,7 @@ def decode_frame(raw: bytes) -> WeatherReading:
 
 
 def compute_packet_loss(seq_numbers: Sequence[int]) -> PacketLossStats:
-    """Estimate lost packets from received 16-bit sequence numbers (handles wrap-around)."""
+    """Estimate lost packets from 16-bit sequence numbers (handles wrap-around and reboots)."""
     if not seq_numbers:
         return PacketLossStats(received=0, expected=0, lost=0, duplicates=0)
 
@@ -181,7 +181,18 @@ def compute_packet_loss(seq_numbers: Sequence[int]) -> PacketLossStats:
         if delta == 0:
             duplicates += 1
             continue
+        if curr == 0 and delta > 256:
+            # Probe rebooted and restarted its sequence counter at 0.
+            received += 1
+            prev = curr
+            continue
         if delta > 32768:
+            if curr < 64:
+                # Probe rebooted and initial seq 0..(curr-1) frames were missed.
+                received += 1
+                lost += curr
+                prev = curr
+                continue
             # Out-of-order stale frame; ignore for forward gap estimation.
             duplicates += 1
             continue

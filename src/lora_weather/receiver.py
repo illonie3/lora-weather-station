@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import logging
 import math
 import os
+from pathlib import Path
 import signal
 import sys
 import time
@@ -51,6 +52,9 @@ class RFM95RadioBackend:
         self,
         *,
         frequency_mhz: float = 868.1,
+        spreading_factor: int = 7,
+        bandwidth_khz: int = 125,
+        coding_rate: int = 5,
         cs_pin_name: str = "CE1",
         reset_pin_name: str = "D25",
     ) -> None:
@@ -82,9 +86,9 @@ class RFM95RadioBackend:
             baudrate=1000000,
         )
         self._rfm9x.enable_crc = True
-        self._rfm9x.signal_bandwidth = 125000
-        self._rfm9x.coding_rate = 5
-        self._rfm9x.spreading_factor = 7
+        self._rfm9x.signal_bandwidth = bandwidth_khz * 1000
+        self._rfm9x.coding_rate = coding_rate
+        self._rfm9x.spreading_factor = spreading_factor
 
     def receive(self, timeout_seconds: float = 1.0) -> RadioPacket | None:
         raw = self._rfm9x.receive(timeout=timeout_seconds, with_header=False)
@@ -303,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         LOGGER.error("Frequency %.2f MHz is outside EU 868 MHz ISM band (863-870 MHz).", freq)
         return 2
 
-    db_path = base_cfg.db_path if not args.db else base_cfg.db_path.__class__(args.db).expanduser()
+    db_path = base_cfg.db_path if not args.db else Path(args.db).expanduser()
     node_filter: int | None
     if args.node_id is None:
         node_filter = base_cfg.lora_node_id
@@ -312,15 +316,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         node_filter = args.node_id
 
-    cfg = StationConfig(
-        latitude=base_cfg.latitude,
-        longitude=base_cfg.longitude,
-        altitude_m=base_cfg.altitude_m,
-        hemisphere=base_cfg.hemisphere,
+    cfg = replace(
+        base_cfg,
         db_path=db_path,
         lora_frequency_mhz=freq,
         lora_node_id=base_cfg.lora_node_id if node_filter is None else node_filter,
-        api_timeout_seconds=base_cfg.api_timeout_seconds,
     )
 
     store = WeatherStore(cfg.db_path)
@@ -347,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         backend = RFM95RadioBackend(
             frequency_mhz=cfg.lora_frequency_mhz,
+            spreading_factor=cfg.lora_spreading_factor,
+            bandwidth_khz=cfg.lora_bandwidth_khz,
+            coding_rate=cfg.lora_coding_rate,
             cs_pin_name=cs_pin,
             reset_pin_name=reset_pin,
         )
@@ -355,8 +358,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     LOGGER.info(
-        "Listening on %.2f MHz (SF7/BW125/CR4-5, CS=%s, RST=%s, node_filter=%s)",
+        "Listening on %.2f MHz (SF%d/BW%d/CR4-%d, CS=%s, RST=%s, node_filter=%s)",
         cfg.lora_frequency_mhz,
+        cfg.lora_spreading_factor,
+        cfg.lora_bandwidth_khz,
+        cfg.lora_coding_rate,
         cs_pin,
         reset_pin,
         "all" if node_filter is None else node_filter,

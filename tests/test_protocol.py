@@ -82,6 +82,20 @@ class TestLoRaProtocol(unittest.TestCase):
         self.assertEqual(stats.duplicates, 1)
         self.assertAlmostEqual(stats.loss_rate, 0.2)
 
+    def test_packet_loss_handles_probe_reboot(self) -> None:
+        stats = compute_packet_loss([500, 501, 0, 1, 2])
+        self.assertEqual(stats.received, 5)
+        self.assertEqual(stats.lost, 0)
+        self.assertEqual(stats.duplicates, 0)
+
+        stats_high = compute_packet_loss([40000, 0, 1])
+        self.assertEqual(stats_high.received, 3)
+        self.assertEqual(stats_high.lost, 0)
+
+        stats_missed_zero = compute_packet_loss([500, 2, 3])
+        self.assertEqual(stats_missed_zero.received, 3)
+        self.assertEqual(stats_missed_zero.lost, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

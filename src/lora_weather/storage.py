@@ -30,7 +30,7 @@ class StoredSensorReading:
     temp_c: float
     humidity_pct: float | None
     pressure_pa: int
-    slp_hpa: float
+    slp_hpa: float | None
     dew_point_c: float | None
     abs_humidity_gm3: float | None
     vbat_mv: int
@@ -103,7 +103,7 @@ class WeatherStore:
                     temp_c REAL NOT NULL,
                     humidity_pct REAL,
                     pressure_pa INTEGER NOT NULL,
-                    slp_hpa REAL NOT NULL,
+                    slp_hpa REAL,
                     dew_point_c REAL,
                     abs_humidity_gm3 REAL,
                     vbat_mv INTEGER NOT NULL,
@@ -146,10 +146,12 @@ class WeatherStore:
         iso_utc = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         epoch_ts = int(dt.timestamp())
 
-        slp = sea_level_pressure_hpa(reading.pressure_hpa, altitude_m, reading.temp_c)
+        slp: float | None = None
+        if reading.pressure_pa > 0 and not reading.has_sensor_error:
+            slp = sea_level_pressure_hpa(reading.pressure_hpa, altitude_m, reading.temp_c)
         td: float | None = None
         ah: float | None = None
-        if reading.humidity_pct is not None:
+        if reading.humidity_pct is not None and not reading.has_sensor_error:
             ah = absolute_humidity_gm3(reading.temp_c, reading.humidity_pct)
             if reading.humidity_pct > 0.0:
                 td = dew_point_c(reading.temp_c, reading.humidity_pct)
@@ -172,7 +174,7 @@ class WeatherStore:
                     reading.temp_c,
                     reading.humidity_pct,
                     reading.pressure_pa,
-                    round(slp, 2),
+                    round(slp, 2) if slp is not None else None,
                     round(td, 2) if td is not None else None,
                     round(ah, 2) if ah is not None else None,
                     reading.vbat_mv,
@@ -225,7 +227,7 @@ class WeatherStore:
             temp_c=float(row["temp_c"]),
             humidity_pct=None if row["humidity_pct"] is None else float(row["humidity_pct"]),
             pressure_pa=int(row["pressure_pa"]),
-            slp_hpa=float(row["slp_hpa"]),
+            slp_hpa=None if row["slp_hpa"] is None else float(row["slp_hpa"]),
             dew_point_c=None if row["dew_point_c"] is None else float(row["dew_point_c"]),
             abs_humidity_gm3=None if row["abs_humidity_gm3"] is None else float(row["abs_humidity_gm3"]),
             vbat_mv=int(row["vbat_mv"]),
@@ -266,7 +268,7 @@ class WeatherStore:
     ) -> float | None:
         """Return (latest SLP - SLP ~3 hours earlier) in hPa, or None if history is missing."""
         latest = self.get_latest_sensor_reading(node_id)
-        if latest is None:
+        if latest is None or latest.slp_hpa is None:
             return None
 
         target_ts = latest.received_ts - 10800
@@ -274,7 +276,7 @@ class WeatherStore:
             past = conn.execute(
                 """
                 SELECT slp_hpa FROM sensor_readings
-                WHERE node_id = ? AND received_ts BETWEEN ? AND ?
+                WHERE node_id = ? AND slp_hpa IS NOT NULL AND received_ts BETWEEN ? AND ?
                 ORDER BY ABS(received_ts - ?) ASC
                 LIMIT 1
                 """,

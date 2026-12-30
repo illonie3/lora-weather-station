@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import math
+from pathlib import Path
 import sys
 
 from lora_weather.config import StationConfig
 from lora_weather.physics import ZambrettiForecast, zambretti_forecast
-from lora_weather.protocol import PacketLossStats, compute_packet_loss
+from lora_weather.protocol import FLAG_SENSOR_ERROR, PacketLossStats, compute_packet_loss
 from lora_weather.storage import ReferenceObservation, StoredSensorReading, WeatherStore
 
 
@@ -122,7 +123,7 @@ def build_metrology_report(
     delta_3h = store.get_pressure_delta_3h(cfg.lora_node_id)
 
     forecast: ZambrettiForecast | None = None
-    if latest is not None and delta_3h is not None:
+    if latest is not None and latest.slp_hpa is not None and delta_3h is not None:
         month = datetime.fromtimestamp(latest.received_ts, tz=timezone.utc).month
         forecast = zambretti_forecast(
             latest.slp_hpa,
@@ -132,7 +133,7 @@ def build_metrology_report(
         )
 
     pairs = pair_observations(sensor_rows, ref_rows, max_delta_seconds=max_pair_gap_seconds)
-    temp_deltas = [s.temp_c - r.temp_c for s, r in pairs]
+    temp_deltas = [s.temp_c - r.temp_c for s, r in pairs if not (s.flags & FLAG_SENSOR_ERROR)]
     hum_deltas = [
         s.humidity_pct - r.humidity_pct
         for s, r in pairs
@@ -141,7 +142,7 @@ def build_metrology_report(
     pres_deltas = [
         s.slp_hpa - r.pressure_msl_hpa
         for s, r in pairs
-        if r.pressure_msl_hpa is not None
+        if s.slp_hpa is not None and r.pressure_msl_hpa is not None
     ]
 
     return MetrologyReport(
@@ -163,11 +164,12 @@ def format_report(report: MetrologyReport, *, hours: float = 24.0) -> str:
     else:
         lat = report.latest
         rh = "N/A" if lat.humidity_pct is None else f"{lat.humidity_pct:.1f}%"
+        qnh = "N/A" if lat.slp_hpa is None else f"{lat.slp_hpa:.2f} hPa"
         td = "N/A" if lat.dew_point_c is None else f"{lat.dew_point_c:.2f} C"
         ah = "N/A" if lat.abs_humidity_gm3 is None else f"{lat.abs_humidity_gm3:.2f} g/m3"
         lines.append(
             f"Latest [{lat.received_at_utc}] node={lat.node_id} seq={lat.seq}: "
-            f"T={lat.temp_c:.2f} C | RH={rh} | QNH={lat.slp_hpa:.2f} hPa | "
+            f"T={lat.temp_c:.2f} C | RH={rh} | QNH={qnh} | "
             f"Td={td} | AH={ah} | Vbat={lat.vbat_mv / 1000.0:.3f} V"
         )
 
@@ -216,15 +218,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     base_cfg = StationConfig.from_env(args.env_file)
-    cfg = StationConfig(
-        latitude=base_cfg.latitude,
-        longitude=base_cfg.longitude,
-        altitude_m=base_cfg.altitude_m,
-        hemisphere=base_cfg.hemisphere,
-        db_path=base_cfg.db_path if not args.db else base_cfg.db_path.__class__(args.db).expanduser(),
-        lora_frequency_mhz=base_cfg.lora_frequency_mhz,
+    cfg = replace(
+        base_cfg,
+        db_path=base_cfg.db_path if not args.db else Path(args.db).expanduser(),
         lora_node_id=base_cfg.lora_node_id if args.node_id is None else args.node_id,
-        api_timeout_seconds=base_cfg.api_timeout_seconds,
     )
     store = WeatherStore(cfg.db_path)
     store.initialize()

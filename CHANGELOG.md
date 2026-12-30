@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file.
 
 The format follows Keep a Changelog and Semantic Versioning.
 
+## [Unreleased]
+
+### Fixed
+- Prevented receiver crashes on `FLAG_SENSOR_ERROR` frames (`pressure_pa == 0`) by making `slp_hpa` nullable in `src/lora_weather/storage.py`, skipping derived calculations on error frames, filtering `slp_hpa IS NOT NULL` in `get_pressure_delta_3h()`, and printing `QNH=N/A` in `src/lora_weather/metrology.py`.
+- Reset `bme_ready = false` in `firmware/feather_32u4_bme280/feather_32u4_bme280.ino` after invalid BME280 reads so the next wake cycle retries I2C initialization.
+- Wired `LORA_SPREADING_FACTOR`, `LORA_BANDWIDTH_KHZ`, and `LORA_CODING_RATE` from `.env` through `StationConfig` into `RFM95RadioBackend` instead of hardcoding modem defaults.
+- Handled probe counter resets (`seq` restarting near `0`) in `compute_packet_loss()` (`src/lora_weather/protocol.py`) and updated `tests/test_protocol.py`.
+- Isolated `test_simulate_mode_generates_3h_history_and_zambretti_forecast` from local `.env` files by passing `--node-id 1` and a missing `--env-file` path.
+
+### Changed
+- Switched Raspberry Pi installation (`scripts/install_pi.sh`, `systemd/lora-weather-receiver.service`, and `README.md`) to a local `.venv` virtual environment for PEP 668 compatibility on Raspberry Pi OS Bookworm and newer.
+- Added major-version upper bounds in `requirements-pi.txt` (`adafruit-blinka>=8.40.0,<9.0.0`, `adafruit-circuitpython-rfm9x>=2.2.0,<3.0.0`).
+- Replaced `base_cfg.db_path.__class__(args.db)` with `Path(args.db)` and `dataclasses.replace()` in `src/lora_weather/receiver.py` and `src/lora_weather/metrology.py`.
+- Removed the duplicate `.env` entry and added `*.pem` in `.gitignore`.
+- Locked `LF` line endings for `*.ino` and `*.h` in `.gitattributes` to match `test_firmware_files_use_lf_line_endings`.
+- Updated `README.md` test count from 18 to 21 tests and documented post-audit fixes and known limits.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

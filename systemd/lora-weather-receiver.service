@@ -8,7 +8,7 @@ Type=simple
 User=__USER__
 WorkingDirectory=__INSTALL_DIR__
 Environment=PYTHONPATH=__INSTALL_DIR__/src
-ExecStart=/usr/bin/python3 -m lora_weather.receiver --mode rfm9x --env-file __INSTALL_DIR__/.env
+ExecStart=__INSTALL_DIR__/.venv/bin/python -m lora_weather.receiver --mode rfm9x --env-file __INSTALL_DIR__/.env
 Restart=on-failure
 RestartSec=10
 MemoryMax=96M

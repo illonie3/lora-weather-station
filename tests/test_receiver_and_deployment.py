@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from lora_weather.config import StationConfig  # noqa: E402
-from lora_weather.metrology import build_metrology_report  # noqa: E402
-from lora_weather.protocol import FLAG_LOW_BATTERY, WeatherReading, encode_frame  # noqa: E402
+from lora_weather.metrology import build_metrology_report, format_report  # noqa: E402
+from lora_weather.protocol import FLAG_LOW_BATTERY, FLAG_SENSOR_ERROR, WeatherReading, encode_frame  # noqa: E402
 from lora_weather.receiver import (  # noqa: E402
     RadioPacket,
     SimulatedRadioBackend,
@@ -88,7 +90,13 @@ class TestReceiverAndDeployment(unittest.TestCase):
     def test_simulate_mode_generates_3h_history_and_zambretti_forecast(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "sim.db"
-            exit_code = receiver_main(["--mode", "simulate", "--db", str(db_path), "--count", "4"])
+            exit_code = receiver_main([
+                "--mode", "simulate",
+                "--db", str(db_path),
+                "--node-id", "1",
+                "--count", "4",
+                "--env-file", str(Path(tmp) / "missing.env"),
+            ])
             self.assertEqual(exit_code, 0)
 
             cfg = StationConfig(altitude_m=35.0, hemisphere="N", db_path=db_path, lora_node_id=1)
@@ -136,6 +144,60 @@ class TestReceiverAndDeployment(unittest.TestCase):
         install_sh = (REPO_ROOT / "scripts" / "install_pi.sh").read_text(encoding="utf-8")
         self.assertIn("chown", install_sh)
         self.assertIn("chmod 600", install_sh)
+        self.assertIn(".venv", install_sh)
+        rx_unit = (REPO_ROOT / "systemd" / "lora-weather-receiver.service").read_text(encoding="utf-8")
+        self.assertIn(".venv/bin/python", rx_unit)
+
+    def test_receiver_persists_sensor_error_frame_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "err.db"
+            cfg = StationConfig(altitude_m=35.0, hemisphere="N", db_path=db_path, lora_node_id=1)
+            store = WeatherStore(db_path)
+            store.initialize()
+
+            err_payload = encode_frame(
+                WeatherReading(
+                    node_id=1,
+                    seq=9,
+                    temp_c=0.0,
+                    humidity_pct=None,
+                    pressure_pa=0,
+                    vbat_mv=3900,
+                    flags=FLAG_SENSOR_ERROR,
+                )
+            )
+            pkt = RadioPacket(payload=err_payload, rssi_dbm=-88.0, snr_db=6.5)
+            decoded = process_packet(pkt, store, cfg, allowed_node_id=1)
+            self.assertIsNotNone(decoded)
+
+            latest = store.get_latest_sensor_reading(1)
+            self.assertIsNotNone(latest)
+            self.assertIsNone(latest.slp_hpa)
+            report = build_metrology_report(store, cfg, hours=24.0)
+            self.assertIsNone(report.forecast)
+            self.assertIn("QNH=N/A", format_report(report))
+
+    def test_config_loads_lora_modem_params_from_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "LORA_FREQUENCY_MHZ=868.3\n"
+                "LORA_SPREADING_FACTOR=9\n"
+                "LORA_BANDWIDTH_KHZ=250\n"
+                "LORA_CODING_RATE=6\n",
+                encoding="utf-8",
+            )
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.startswith(("LORA_", "STATION_", "WEATHER_", "OPEN_METEO_"))
+            }
+            with patch.dict(os.environ, clean_env, clear=True):
+                cfg = StationConfig.from_env(env_file)
+            self.assertAlmostEqual(cfg.lora_frequency_mhz, 868.3)
+            self.assertEqual(cfg.lora_spreading_factor, 9)
+            self.assertEqual(cfg.lora_bandwidth_khz, 250)
+            self.assertEqual(cfg.lora_coding_rate, 6)
 
 
 if __name__ == "__main__":

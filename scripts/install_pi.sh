@@ -18,9 +18,14 @@ if [ ! -f "$REPO_DIR/.env" ]; then
   echo "Created $REPO_DIR/.env from .env.example (chmod 600). Edit station coordinates before enabling services."
 fi
 
+if [ ! -d "$REPO_DIR/.venv" ]; then
+  python3 -m venv "$REPO_DIR/.venv"
+fi
+
 mkdir -p "$REPO_DIR/data" "$REPO_DIR/logs"
 if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
   chown "${TARGET_USER}:${TARGET_USER}" "$REPO_DIR/.env" "$REPO_DIR/data" "$REPO_DIR/logs"
+  chown -R "${TARGET_USER}:${TARGET_USER}" "$REPO_DIR/.venv"
 fi
 
 for unit in \
@@ -40,6 +45,6 @@ echo ""
 echo "Installed lora-weather-station systemd units for user '${TARGET_USER}' in '${REPO_DIR}'."
 echo "Next steps after wiring the RFM95W SPI breakout and soldering the 8.6 cm antenna:"
 echo "  1. Enable SPI via: sudo raspi-config nonint do_spi 0"
-echo "  2. Install Pi SPI radio libraries: pip3 install -r requirements-pi.txt"
+echo "  2. Install Pi SPI radio libraries: .venv/bin/pip install -r requirements-pi.txt"
 echo "  3. Start receiver daemon: sudo systemctl enable --now lora-weather-receiver.service"
 echo "  4. Check status: systemctl status lora-weather-receiver.service lora-weather-reference.timer"

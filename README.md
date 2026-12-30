@@ -41,7 +41,7 @@ flowchart LR
 - [x] Metrology CLI computing paired bias, MAE, RMSE, RF link summary, and Zambretti forecast (`src/lora_weather/metrology.py`)
 - [x] Feather 32u4 C++ firmware with `static_assert` 17-byte wire check, BME280 forced mode, A9 LiPo monitoring, deep sleep, and default `ANTENNA_ATTACHED 0` RF lock (`firmware/feather_32u4_bme280/`)
 - [x] Receive-only Raspberry Pi SPI backend (`RFM95RadioBackend`), local simulator (`--mode simulate`), resource-capped `systemd` units, and Pi setup script (`src/lora_weather/receiver.py`, `systemd/`, `scripts/install_pi.sh`)
-- [x] Automated `unittest` suite covering protocol, physics, storage, API parsing, metrology, firmware contract, receiver loop, and Linux `LF` rules (`tests/`, 18 tests)
+- [x] Automated `unittest` suite covering protocol, physics, storage, API parsing, metrology, firmware contract, receiver loop, and Linux `LF` rules (`tests/`, 21 tests)
 
 ### Phase 1: Hardware Assembly, RF Link and Metrology (pending hardware delivery)
 - [ ] Verify LiPo JST-PH connector polarity with a multimeter before first plug-in, solder headers and 8.6 cm quarter-wave antennas
@@ -136,12 +136,13 @@ python -m lora_weather.metrology --db data\demo.db --hours 24
 ```bash
 chmod +x scripts/install_pi.sh
 ./scripts/install_pi.sh
+# Edit .env with your station coordinates and altitude before starting services
 sudo raspi-config nonint do_spi 0
-pip3 install -r requirements-pi.txt
+.venv/bin/pip install -r requirements-pi.txt
 sudo systemctl enable --now lora-weather-receiver.service
 ```
 
-`scripts/install_pi.sh` creates `.env` (mode `600`) if missing, fixes ownership when invoked under `sudo`, installs the three `systemd` units (`MemoryMax=96M` for the receiver daemon, `MemoryMax=64M` for the hourly Open-Meteo timer), and enables `lora-weather-reference.timer`.
+`scripts/install_pi.sh` creates `.env` (mode `600`) if missing, prepares `.venv`, fixes ownership when invoked under `sudo`, installs the three `systemd` units (`MemoryMax=96M` for the receiver daemon, `MemoryMax=64M` for the hourly Open-Meteo collector service), and enables `lora-weather-reference.timer`.
 
 ## Verification and Test Bench
 
@@ -149,7 +150,7 @@ Software checks measured on 2026-12-30 on Windows 11 (Python 3.13.5):
 
 | Check | Scope | Result |
 | :--- | :--- | :--- |
-| Unit test suite | `tests/` (5 test modules) | 18/18 passed in 0.674 s |
+| Unit test suite | `tests/` (5 test modules) | 21/21 passed in 0.754 s |
 | Live Open-Meteo (Meteo-France) | `48.8566, 2.3522` UTC current conditions | HTTP 200 parsed and stored (`10.70 C`, `86.0% RH`, `1006.50 hPa`, `21.4 km/h` wind) |
 | Simulated end-to-end pipeline | 4x 17-byte frames over 3 h + live API + metrology CLI | Valid CRC-16 decode, `QNH=1016.56 hPa`, `Td=6.88 C`, `AH=7.56 g/m3`, Zambretti `[H]` (`-2.73 hPa/3h`) |
 
@@ -207,6 +208,7 @@ lora-weather-station/
 
 - **2026-12-28 (initialization):** Split `lora-weather-station` into a dedicated repository, selected the Feather 32u4 RFM95 + BME280 + Raspberry Pi Zero 2 WH architecture, and ordered Phase 1 hardware.
 - **2026-12-30 (v0.1.0):** Completed Phase 0 software and firmware skeleton: 17-byte binary LoRa protocol with CRC-16, meteorological physics and Zambretti forecaster, SQLite WAL storage, live Open-Meteo (Meteo-France) collector, metrology report CLI, Feather 32u4 Arduino firmware, SPI/simulated receiver, `systemd` units, Pi install script, and 18 unit tests.
+- **2026-12-30 (post-audit fixes):** Handled `FLAG_SENSOR_ERROR` frames with nullable `slp_hpa`, wired LoRa SF/BW/CR from `.env` to `RFM95RadioBackend`, added probe reboot handling in `compute_packet_loss()`, switched Pi setup to `.venv` (PEP 668), pinned upper bounds in `requirements-pi.txt`, locked `LF` endings on `*.ino`/`*.h`, and expanded the test suite to 21 tests.
 
 ## Design Trade-offs and Known Issues
 
@@ -215,6 +217,8 @@ lora-weather-station/
 - `firmware/feather_32u4_bme280/feather_32u4_bme280.ino` has been checked for protocol layout and safety constants by unit tests, but has not yet been compiled with Arduino IDE or flashed onto physical Feather 32u4 hardware.
 - `RFM95RadioBackend`, `scripts/install_pi.sh`, and the three `systemd` units have not yet been executed on Raspberry Pi OS Lite hardware.
 - SQLite backup rotation is intentionally kept out of this repository because off-host backups are handled by the companion repository `pi-guardian`.
+- Making `slp_hpa` nullable only applies to newly created SQLite databases; recreate any local `weather.db` generated before this change.
+- Reboot detection in `compute_packet_loss()` uses a sequence-jump heuristic (`curr == 0` with `delta > 256`, or `curr < 64` after a backwards jump) instead of a persistent boot counter on the ATmega32u4.
 
 ## License
 

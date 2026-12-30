@@ -182,9 +182,9 @@ cython_debug/
 
 
 # Local secrets and configuration
-.env
 config.py
 *.key
+*.pem
 
 # Local databases and backups
 *.db
