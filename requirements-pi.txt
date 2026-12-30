@@ -1,0 +1,4 @@
+# Optional hardware dependencies required ONLY on Raspberry Pi with an RFM95W SPI breakout.
+# Core decoding, physics, SQLite storage, Open-Meteo client, and simulator use Python stdlib only.
+adafruit-blinka>=8.40.0
+adafruit-circuitpython-rfm9x>=2.2.0

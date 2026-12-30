@@ -191,3 +191,9 @@ config.py
 *.sqlite
 *.sqlite3
 *.bak
+
+# lora-weather-station runtime artifacts
+data/
+logs/
+!src/lora_weather/config.py
+firmware/**/config.h

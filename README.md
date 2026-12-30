@@ -1,149 +1,221 @@
-# 🌦️ lora-weather-station
+# lora-weather-station
 
-![Status](https://img.shields.io/badge/status-in%20development-orange)
-![MCU](https://img.shields.io/badge/MCU-Arduino%20ATmega32u4%20(3.3V)-00979D)
-![Radio](https://img.shields.io/badge/radio-LoRa%20868%20MHz-brightgreen)
-![Sensors](https://img.shields.io/badge/sensors-BME280%20%7C%20SCD4x-blue)
-![License](https://img.shields.io/badge/license-MIT-lightgrey)
+Battery-powered outdoor weather probe (Adafruit Feather 32u4 RFM95, 868 MHz LoRa, BME280) paired with a Raspberry Pi Zero 2 WH receiver, SQLite WAL storage, Open-Meteo (Meteo-France model) reference collector, and barometric Zambretti forecaster.
 
-**Battery-powered standalone outdoor weather station communicating via 868 MHz LoRa radio to a Raspberry Pi receiver, with a metrological approach (calibration, reference station comparison, Zambretti barometric trend) and indoor air quality extension ($\text{CO}_2$ NDIR).**
+## Overview
 
----
+This repository implements an environmental telemetry and metrology pipeline built for constrained hardware (2 KB SRAM on ATmega32u4, 512 MB RAM on Raspberry Pi Zero 2 WH):
 
-## 📑 Table of Contents
+- Packs temperature, relative humidity, station pressure, LiPo battery voltage, status flags, and a CRC-16/CCITT-FALSE checksum into a fixed 17-byte little-endian binary LoRa frame shared between the C++ firmware and Python decoder.
+- Stores decoded telemetry together with RF link metrics (RSSI, SNR, and 16-bit sequence packet-loss counts) in a local SQLite database configured in WAL mode.
+- Fetches hourly reference data from Open-Meteo (Meteo-France endpoint, no API key required) and computes paired temperature, humidity, and sea-level pressure errors (mean bias, MAE, RMSE) to quantify radiation-shield and urban heat-island effects.
+- Computes Magnus-Tetens dew point, absolute humidity (g/m^3), sea-level pressure reduction (QNH/SLP), and seasonal Zambretti short-term (3-12 h) forecasts using Python standard library only.
+- Plans a Phase 2 indoor air-quality extension with a Sensirion SCD40/SCD41 NDIR CO2 sensor to compare indoor and outdoor absolute humidity and track CO2 buildup.
 
-- [Objectives & Metrological Approach](#-objectives--metrological-approach)
-- [Hardware Architecture & Data Flow](#-hardware-architecture--data-flow)
-- [Hardware (BOM) & Electrical Constraints](#-hardware-bom--electrical-constraints)
-- [Roadmap](#-roadmap)
-- [Repository Structure](#-repository-structure)
-- [Test Bench & Results](#-test-bench--results)
-- [Installation & Quick Start](#-installation--quick-start)
-- [Progress Log](#-progress-log)
-- [License](#-license)
+Related repository: the Raspberry Pi receiver runs as an isolated service alongside the companion node repository `pi-guardian`.
 
----
+## Architecture
 
-## 🎯 Objectives & Metrological Approach
+```mermaid
+flowchart LR
+    PROBE["Outdoor Probe<br/>Feather 32u4 RFM95 + BME280<br/>3.7 V LiPo, 8.6 cm antenna"]
+    RX["Raspberry Pi Zero 2 WH<br/>RFM95W SPI Receiver (RX-only)"]
+    API["Open-Meteo API<br/>Meteo-France Model (hourly)"]
+    DB["SQLite WAL Store<br/>data/weather.db"]
+    MET["Physics and Metrology CLI<br/>QNH, Dew Point, Zambretti, Bias"]
 
-Beyond simply reading a sensor, this project aims to design and characterize a complete low-power environmental acquisition chain:
-
-1. **Battery power autonomy:** design of an Arduino C++ firmware (ATmega32u4 at 3.3 V / 8 MHz) leveraging *deep sleep* between each measurement cycle (5 to 10 minutes), with battery voltage monitoring via ADC and real power consumption measurements using a multimeter.
-2. **868 MHz LoRa radio link characterization:** systematic receiver-side logging of **RSSI** (received signal strength in dBm), **SNR** (signal-to-noise ratio in dB), and packet loss rate through a wall / window.
-3. **Metrology and bias quantification:** hourly comparison of readings against the nearest official weather station (Météo-France / Open-Meteo API) to identify the urban heat island effect, building thermal inertia, and solar radiation bias (*no shield vs ventilated white shield* test).
-4. **Short-term physical calculations:** dew point, pressure reduced to sea level (QNH), and 3-hour barometric trend using the **Zambretti** algorithm.
-5. **Phase 2 — Indoor air quality:** integration of an optical NDIR $\text{CO}_2$ sensor (Sensirion SCD40/SCD41) to study confinement kinetics (1,000 / 1,500 ppm thresholds) and compute indoor vs outdoor absolute humidity ($\text{g/m}^3$).
-
-> **Related project:** the Python receiver runs as an isolated service on the same Raspberry Pi Zero 2 WH as the [`pi-guardian`](https://github.com/illonie3/pi-guardian) project.
-
----
-
-## 🏗️ Hardware Architecture & Data Flow
-
-```text
-[OUTSIDE — Window Sill]                           [INSIDE — Linux Receiver]
-┌──────────────────────────────────────┐          ┌──────────────────────────────────────────┐
-│ Adafruit Feather 32u4 RFM95 (3.3 V)  │ LoRa 868 │ Raspberry Pi Zero 2 WH                   │
-│ • BME280 on I2C bus (T°, RH%, P)     ├─────────►│ • RFM95W (SX1276) module on SPI bus      │
-│ • Battery voltage reading (ADC)      │ (5–10 m) │ • Frame decoding + RSSI / SNR logging    │
-│ • Deep sleep mode                    │          │ • Timestamped SQLite / CSV storage       │
-│ • λ/4 antenna (8.6 cm)               │          │ • Météo-France / Open-Meteo API polling  │
-└──────────────────────────────────────┘          │ • Dew point & Zambretti calculations     │
-                                                  └──────────────────────────────────────────┘
-[PHASE 2 — Desk]
-┌──────────────────────────────────────┐
-│ NDIR CO2 sensor (SCD40 / SCD41)      ├──────────► CO2 ppm & absolute humidity (g/m³) tracking
-└──────────────────────────────────────┘
+    PROBE -- "LoRa 868.1 MHz (SF7/BW125/CR4-5)<br/>17-byte binary frame + CRC-16" --> RX
+    RX -- "Decode + RSSI / SNR" --> DB
+    API -- "HTTPS GET (stdlib urllib)" --> DB
+    DB -- "3h delta P + paired deltas" --> MET
 ```
 
----
+## Features and Roadmap
 
-## 🔧 Hardware (BOM) & Electrical Constraints
+### Phase 0: Core Software and Firmware Skeleton (completed on local workstation)
+- [x] Zero-dependency `.env` configuration loader (`src/lora_weather/config.py`) and anonymized `.env.example` template
+- [x] 17-byte packed binary LoRa protocol with CRC-16/CCITT-FALSE check and uint16 wrap-around packet-loss tracking (`src/lora_weather/protocol.py`)
+- [x] Meteorological physics module: Magnus dew point, absolute humidity, QNH sea-level reduction, and seasonal Zambretti forecaster (`src/lora_weather/physics.py`)
+- [x] SQLite WAL storage layer with derived physical fields, 3-hour pressure delta queries, and CSV export (`src/lora_weather/storage.py`)
+- [x] Open-Meteo (Meteo-France) hourly reference collector with network error handling (`src/lora_weather/reference_api.py`)
+- [x] Metrology CLI computing paired bias, MAE, RMSE, RF link summary, and Zambretti forecast (`src/lora_weather/metrology.py`)
+- [x] Feather 32u4 C++ firmware with `static_assert` 17-byte wire check, BME280 forced mode, A9 LiPo monitoring, deep sleep, and default `ANTENNA_ATTACHED 0` RF lock (`firmware/feather_32u4_bme280/`)
+- [x] Receive-only Raspberry Pi SPI backend (`RFM95RadioBackend`), local simulator (`--mode simulate`), resource-capped `systemd` units, and Pi setup script (`src/lora_weather/receiver.py`, `systemd/`, `scripts/install_pi.sh`)
+- [x] Automated `unittest` suite covering protocol, physics, storage, API parsing, metrology, firmware contract, receiver loop, and Linux `LF` rules (`tests/`, 18 tests)
 
-### Phase 1 — LoRa Weather Station
+### Phase 1: Hardware Assembly, RF Link and Metrology (pending hardware delivery)
+- [ ] Verify LiPo JST-PH connector polarity with a multimeter before first plug-in, solder headers and 8.6 cm quarter-wave antennas
+- [ ] Compile and flash `firmware/feather_32u4_bme280/feather_32u4_bme280.ino` via Arduino IDE and verify BME280 humidity readings on 3.3 V
+- [ ] Enable SPI on Raspberry Pi Zero 2 WH, install `requirements-pi.txt`, and run `scripts/install_pi.sh`
+- [ ] Measure deep-sleep and TX currents with a multimeter and compute battery lifetime from measured values
+- [ ] Run a 72-hour comparison against Open-Meteo (Meteo-France) with and without a ventilated white radiation shield
 
-| Component | Selected Part | Key Specifications | Role |
-| :--- | :--- | :--- | :--- |
-| **MCU + Radio Node** | Adafruit Feather 32u4 RFM95 | ATmega32u4 (3.3 V / 8 MHz), integrated 868 MHz LoRa & battery voltage divider | Sensor acquisition, *deep sleep*, LoRa transmission |
-| **Weather Sensor** | BME280 | 3.3 V, I2C bus | Temperature, relative humidity, pressure |
-| **Radio Receiver** | RFM95W Breakout (SX1276) | 868 MHz, 3.3 V, SPI bus (2.54 mm pitch) | Frame reception on Raspberry Pi |
-| **Linux Gateway** | Raspberry Pi Zero 2 WH | *Headless* Linux, SPI enabled | Reception, storage, weather API, calculations |
-| **Antennas** | 2× quarter-wave whips | 8.6 cm solid copper wire ($\lambda/4$ at 868 MHz) | Impedance matching for European ISM band |
-| **Node Power Supply** | 3× AA battery holder | Standalone power | Outdoor energy source |
+### Phase 2: Indoor Air Quality (planned)
+- [ ] Integrate a Sensirion SCD40 or SCD41 NDIR CO2 sensor (ppm trends and indoor vs outdoor absolute humidity)
+- [ ] Add optional ventilation alert forwarding
 
-### Phase 2 — Air Quality (planned)
-- **Sensirion SCD40 or SCD41**: true photoacoustic NDIR $\text{CO}_2$ sensor (unlike eCO2 sensors extrapolated from VOCs).
+## Prerequisites
 
-### Strict Hardware Precautions
-- **3.3 V voltage only:** no 5 V signal on the RFM95W or BME280 modules.
-- **868 MHz ISM band (Europe):** strict compliance with the duty cycle limit ($\le 1\,\%$).
-- **RF protection:** never trigger a LoRa transmission without a soldered or connected antenna.
+### Hardware Target (Phase 1)
 
----
+| Component | Specification | Role |
+| :--- | :--- | :--- |
+| Outdoor MCU + radio | Adafruit Feather 32u4 RFM95 (868 MHz, 3.3 V / 8 MHz) | Sensor polling, deep sleep, LoRa TX |
+| Weather sensor | BME280 (3.3 V, I2C) | Temperature, relative humidity, pressure |
+| Battery | 3.7 V 2000 mAh LiPo (JST-PH) | Autonomous outdoor power |
+| Receiver radio | RFM95W (SX1276) 868 MHz SPI breakout (3.3 V) | Receive-only LoRa demodulation on Pi |
+| Linux gateway | Raspberry Pi Zero 2 WH (512 MB RAM) | SQLite storage, Open-Meteo API, metrology |
+| Antennas | 2x 8.6 cm solid copper wire (lambda/4 at 868 MHz) | EU 868 MHz ISM impedance match |
 
-## 🗺️ Roadmap
+### Hardware Safety Constraints
+- Use strict 3.3 V logic and supply on both the BME280 and RFM95W breakout. Never connect 5 V signals.
+- Check the LiPo JST-PH connector polarity with a multimeter before plugging it into the Feather 32u4.
+- Solder the 8.6 cm antenna onto the ANT pad before setting `ANTENNA_ATTACHED` to `1`. Never transmit without an antenna.
+- Stay within the EU 868 MHz ISM band limits (+14 dBm max ERP, duty cycle <= 1%).
+- Charge the LiPo cell only between 0 C and +45 C (bring the outdoor probe indoors before USB charging in freezing weather).
 
-### Phase 0 — Software Preparation (without hardware)
-- [x] Specifications, hardware selection, and Phase 1 order
-- [ ] Python weather reference module (Open-Meteo / Météo-France query, dew point, QNH, Zambretti)
-- [ ] LoRa frame protocol definition (compact format + checksum/packet counter)
-- [ ] Arduino C++ firmware skeleton (`BME280` + `RadioHead` + *deep sleep*)
+### Software
+- Python 3.10 or newer (tested on Python 3.13.5 on Windows 11); core package has zero third-party `pip` dependencies
+- Optional Raspberry Pi SPI dependencies in `requirements-pi.txt`: `adafruit-blinka`, `adafruit-circuitpython-rfm9x`
+- Arduino IDE libraries for the Feather 32u4 firmware: `RadioHead` (`RH_RF95`), `Adafruit BME280 Library` (+ `Adafruit Unified Sensor`), `Low-Power` (Rocket Scream)
 
-### Phase 1 — Assembly, Radio & Metrology
-- [ ] Soldering headers and 8.6 cm antennas + voltage checks with a multimeter
-- [ ] LoRa radio link test (Feather 32u4 → Raspberry Pi SPI) and RSSI / SNR measurement
-- [ ] Power consumption measurement campaign with a multimeter (deep sleep vs TX peak)
-- [ ] 72-hour comparison with official weather station + ventilated white shield test (radiative bias)
+## Binary Frame Format (17 Bytes, Little-Endian)
 
-### Phase 2 — Air Quality ($\text{CO}_2$) & Integration
-- [ ] Integration of the SCD40/SCD41 sensor ($\text{CO}_2$ curves in ppm & absolute humidity)
-- [ ] Query gateway and ventilation alerts on WhatsApp (via Nestor)
+| Offset | Size (B) | Type | Field | Notes |
+| :---: | :---: | :--- | :--- | :--- |
+| 0 | 1 | `uint8` | `version` | Protocol version (`1`) |
+| 1 | 1 | `uint8` | `node_id` | Station identifier (`0..255`) |
+| 2 | 2 | `uint16` | `seq` | Monotonic packet counter (wraps at 65535) |
+| 4 | 2 | `int16` | `temp_c_x100` | Centi-degrees Celsius (e.g. `-1845` = `-18.45 C`) |
+| 6 | 2 | `uint16` | `humidity_x100` | Centi-percent RH (`0xFFFF` if missing) |
+| 8 | 4 | `uint32` | `pressure_pa` | Station pressure in Pascals (e.g. `101325`) |
+| 12 | 2 | `uint16` | `vbat_mv` | Battery voltage in millivolts (e.g. `4080`) |
+| 14 | 1 | `uint8` | `flags` | Bit 0: low battery, Bit 1: sensor error, Bit 2: humidity missing |
+| 15 | 2 | `uint16` | `crc16` | CRC-16/CCITT-FALSE (`poly=0x1021`, `init=0xFFFF`) over bytes `0..14` |
 
----
+## Configuration
 
-## 📂 Repository Structure
+Copy `.env.example` to `.env`, set your coordinates and altitude, and lock permissions. Never commit `.env` or `firmware/feather_32u4_bme280/config.h`.
 
-> *Target structure updated throughout development.*
+```bash
+cp .env.example .env
+chmod 600 .env
+```
+
+For the Arduino firmware, copy `firmware/feather_32u4_bme280/config.example.h` to `config.h`. Keep `ANTENNA_ATTACHED 0` during initial USB sensor tests and change it to `1` only after soldering the 8.6 cm antenna.
+
+## Installation and Usage
+
+### Run the unit test suite
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+### Run an end-to-end simulation without RF hardware
+
+Linux / macOS:
+
+```bash
+PYTHONPATH=src python3 -m lora_weather.receiver --mode simulate --db data/demo.db --count 4
+PYTHONPATH=src python3 -m lora_weather.reference_api --lat 48.8566 --lon 2.3522 --db data/demo.db
+PYTHONPATH=src python3 -m lora_weather.metrology --db data/demo.db --hours 24
+```
+
+Windows PowerShell:
+
+```powershell
+$env:PYTHONPATH="src"
+python -m lora_weather.receiver --mode simulate --db data\demo.db --count 4
+python -m lora_weather.reference_api --lat 48.8566 --lon 2.3522 --db data\demo.db
+python -m lora_weather.metrology --db data\demo.db --hours 24
+```
+
+### Deploy on Raspberry Pi Zero 2 WH
+
+```bash
+chmod +x scripts/install_pi.sh
+./scripts/install_pi.sh
+sudo raspi-config nonint do_spi 0
+pip3 install -r requirements-pi.txt
+sudo systemctl enable --now lora-weather-receiver.service
+```
+
+`scripts/install_pi.sh` creates `.env` (mode `600`) if missing, fixes ownership when invoked under `sudo`, installs the three `systemd` units (`MemoryMax=96M` for the receiver daemon, `MemoryMax=64M` for the hourly Open-Meteo timer), and enables `lora-weather-reference.timer`.
+
+## Verification and Test Bench
+
+Software checks measured on 2026-12-30 on Windows 11 (Python 3.13.5):
+
+| Check | Scope | Result |
+| :--- | :--- | :--- |
+| Unit test suite | `tests/` (5 test modules) | 18/18 passed in 0.674 s |
+| Live Open-Meteo (Meteo-France) | `48.8566, 2.3522` UTC current conditions | HTTP 200 parsed and stored (`10.70 C`, `86.0% RH`, `1006.50 hPa`, `21.4 km/h` wind) |
+| Simulated end-to-end pipeline | 4x 17-byte frames over 3 h + live API + metrology CLI | Valid CRC-16 decode, `QNH=1016.56 hPa`, `Td=6.88 C`, `AH=7.56 g/m3`, Zambretti `[H]` (`-2.73 hPa/3h`) |
+
+Hardware benchmarks (to be populated in Phase 1 after hardware delivery):
+
+| Metric | Target | Measured | Method |
+| :--- | :---: | :---: | :--- |
+| Deep-sleep current | < 500 uA | Pending hardware | Series multimeter (uA/mA range) |
+| LoRa TX peak current | ~80-120 mA | Pending hardware | 868.1 MHz +14 dBm TX pulse |
+| Battery autonomy (2000 mAh LiPo) | > 3 months | Pending hardware | Calculated from measured duty cycle |
+| Radio link (RSSI / SNR) | > -110 dBm | Pending hardware | Outdoor window to indoor Pi through wall/glass |
+| Thermal bias (unshielded vs shielded) | < +/-1.0 C | Pending hardware | 72 h paired RMSE vs Meteo-France reference |
+
+## Repository Structure
 
 ```text
 lora-weather-station/
-├── docs/                  # Wiring diagrams, comparative plots, and metrology notes
-├── firmware/              # Embedded Arduino (C++) code for Feather 32u4 + BME280
-│   └── sonde_lora_bme280/
-├── receiver/              # Python SPI receiver (RFM95W) and SQLite storage on Raspberry Pi
-├── analytics/             # Reference weather API, dew point, Zambretti & charts
+├── .env.example
+├── .gitattributes
 ├── .gitignore
-└── README.md
+├── CHANGELOG.md
+├── LICENSE
+├── README.md
+├── pyproject.toml
+├── requirements-pi.txt
+├── firmware/
+│   └── feather_32u4_bme280/
+│       ├── config.example.h
+│       └── feather_32u4_bme280.ino
+├── scripts/
+│   └── install_pi.sh
+├── src/
+│   └── lora_weather/
+│       ├── __init__.py
+│       ├── config.py
+│       ├── metrology.py
+│       ├── physics.py
+│       ├── protocol.py
+│       ├── receiver.py
+│       ├── reference_api.py
+│       └── storage.py
+├── systemd/
+│   ├── lora-weather-receiver.service
+│   ├── lora-weather-reference.service
+│   └── lora-weather-reference.timer
+└── tests/
+    ├── test_firmware_contract.py
+    ├── test_physics.py
+    ├── test_protocol.py
+    ├── test_receiver_and_deployment.py
+    └── test_storage_and_metrology.py
 ```
 
----
+## Progress Log
 
-## 📊 Test Bench & Results
+- **2026-12-28 (initialization):** Split `lora-weather-station` into a dedicated repository, selected the Feather 32u4 RFM95 + BME280 + Raspberry Pi Zero 2 WH architecture, and ordered Phase 1 hardware.
+- **2026-12-30 (v0.1.0):** Completed Phase 0 software and firmware skeleton: 17-byte binary LoRa protocol with CRC-16, meteorological physics and Zambretti forecaster, SQLite WAL storage, live Open-Meteo (Meteo-France) collector, metrology report CLI, Feather 32u4 Arduino firmware, SPI/simulated receiver, `systemd` units, Pi install script, and 18 unit tests.
 
-*Table populated as soon as hardware testing begins with the multimeter and in the field.*
+## Design Trade-offs and Known Issues
 
-| Parameter | Target / Reference | Measured Value | Conditions / Method |
-| :--- | :---: | :---: | :--- |
-| Current in *deep sleep* | $< 500\ \mu\text{A}$ | *To be measured* | Multimeter in series (µA/mA range) |
-| LoRa TX peak current | $\sim 80\text{–}120\ \text{mA}$ | *To be measured* | 868 MHz transmission (measured duration) |
-| Theoretical battery life (3× AA) | $> 3\text{ months}$ | *To be calculated* | Energy budget based on real measurements |
-| Radio link (RSSI / SNR) | $> -110\ \text{dBm}$ | *To be measured* | Through wall / window outdoor → indoor |
-| Thermal bias (without vs with shield) | $< \pm 1.0\ ^\circ\text{C}$ | *To be measured* | Hourly deviation vs local weather station |
+- LoRa frames are integrity-checked with CRC-16 but are not encrypted or authenticated. This keeps payload size at 17 bytes and avoids cryptographic overhead on the ATmega32u4, which is acceptable for public outdoor weather telemetry.
+- Transmission is fire-and-forget (no ACK or retransmission) to keep the probe in deep sleep and stay well below the 1% EU 868 MHz duty cycle; missed packets are tracked via gaps in the 16-bit sequence counter.
+- `firmware/feather_32u4_bme280/feather_32u4_bme280.ino` has been checked for protocol layout and safety constants by unit tests, but has not yet been compiled with Arduino IDE or flashed onto physical Feather 32u4 hardware.
+- `RFM95RadioBackend`, `scripts/install_pi.sh`, and the three `systemd` units have not yet been executed on Raspberry Pi OS Lite hardware.
+- SQLite backup rotation is intentionally kept out of this repository because off-host backups are handled by the companion repository `pi-guardian`.
 
----
+## License
 
-## 🚀 Installation & Quick Start
-
-*Compilation instructions (Arduino IDE, Adafruit AVR boards, `RadioHead` / `Adafruit_BME280` libraries) and Raspberry Pi Python deployment steps will be documented here at each validated milestone.*
-
----
-
-## 📝 Progress Log
-
-- **v0.1 — Initialization:** creation of the dedicated repository for the standalone 868 MHz LoRa weather station, definition of the Feather 32u4 + BME280 + Raspberry Pi architecture, and order of Phase 1 hardware.
-
----
-
-## 📄 License
-
-Project distributed under the **MIT** license.
+MIT. See `LICENSE`.

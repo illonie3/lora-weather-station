@@ -1,0 +1,12 @@
+[Unit]
+Description=Run lora-weather-station reference collector every hour
+
+[Timer]
+OnBootSec=2min
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+Unit=lora-weather-reference.service
+
+[Install]
+WantedBy=timers.target

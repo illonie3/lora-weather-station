@@ -1,0 +1,14 @@
+[Unit]
+Description=lora-weather-station Open-Meteo (Meteo-France) hourly reference collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__INSTALL_DIR__
+Environment=PYTHONPATH=__INSTALL_DIR__/src
+ExecStart=/usr/bin/python3 -m lora_weather.reference_api --env-file __INSTALL_DIR__/.env
+MemoryMax=64M
+NoNewPrivileges=yes
+PrivateTmp=yes

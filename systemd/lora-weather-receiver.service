@@ -1,0 +1,19 @@
+[Unit]
+Description=lora-weather-station 868 MHz RFM95W SPI receiver daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__INSTALL_DIR__
+Environment=PYTHONPATH=__INSTALL_DIR__/src
+ExecStart=/usr/bin/python3 -m lora_weather.receiver --mode rfm9x --env-file __INSTALL_DIR__/.env
+Restart=on-failure
+RestartSec=10
+MemoryMax=96M
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
